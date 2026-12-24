@@ -338,3 +338,20 @@ def test_skip_existing_reported(roots, monkeypatch):
     result = transcriber.run_transcribe(params, ctx, audio_root, transcripts_root, cache)
 
     assert result == {"skipped": True, "output_path": "x.mp3.txt"}
+
+
+def test_make_transcribe_handler_keeps_one_warm_cache_across_jobs(roots, monkeypatch):
+    audio_root, transcripts_root = roots
+    (audio_root / "x.mp3").write_bytes(b"audio")
+
+    calls = _patch_models(monkeypatch)
+    monkeypatch.setattr(transcriber, "transcribe_file", lambda *a, **k: str(transcripts_root / "x.mp3.txt"))
+
+    handler = transcriber.make_transcribe_handler(audio_root, transcripts_root)
+    params = {"path": "x.mp3", "model": "base", "language": None, "diarize": False, "num_speakers": None}
+
+    first = handler(params, FakeContext())
+    handler(params, FakeContext())
+
+    assert first == {"output_path": "x.mp3.txt"}
+    assert len(calls["whisper"]) == 1

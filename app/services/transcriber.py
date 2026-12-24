@@ -26,7 +26,10 @@ from transcribe import (
 # module constants, so they're duplicated here.
 DEFAULT_THREADS = 4
 DEFAULT_BEAM_SIZE = 5
-DEFAULT_BATCH_SIZE = 16
+# Deliberately below the CLI's 16: a batch is held in memory as a unit, and
+# with the large models 16 pushed the process past what a 24 GB machine can
+# spare, driving it into swap until a single batch stopped making progress.
+DEFAULT_BATCH_SIZE = 4
 
 # transcribe_file() has no stage-progress hooks for alignment/diarization —
 # it only logs these exact strings via log_fn. Matching on them to emit
@@ -96,7 +99,9 @@ def run_transcribe(params: dict, ctx, audio_root: Path, transcripts_root: Path, 
 
     Raises RuntimeError if params["path"] doesn't resolve to an existing file
     under audio_root (missing file, or a path that escapes the root).
-    Propagates JobCancelled if ctx.cancel_event is set mid-transcription.
+    Propagates JobCancelled if ctx.cancel_event is set mid-transcription
+    (the CLI-style cooperative path; the web app cancels by killing the
+    process this runs in instead — see make_transcribe_handler).
 
     Returns {"output_path": rel_path}, plus "skipped": True when
     transcribe_file skipped an already-existing transcript, plus
@@ -168,3 +173,17 @@ def run_transcribe(params: dict, ctx, audio_root: Path, transcripts_root: Path, 
     if output_path is None:
         result["skipped"] = True
     return result
+
+
+def make_transcribe_handler(audio_root: Path, transcripts_root: Path):
+    """JobProcess factory: build the transcribe handler inside the child process.
+
+    The ModelCache is created here, in the child, so the models live (and
+    are freed, when a cancel kills the child) outside the server process.
+    """
+    cache = ModelCache()
+
+    def handler(params: dict, ctx) -> dict:
+        return run_transcribe(params, ctx, audio_root, transcripts_root, cache)
+
+    return handler

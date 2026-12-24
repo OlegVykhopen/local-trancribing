@@ -134,3 +134,29 @@ def test_load_whisper_model_raises_not_exits(monkeypatch):
 
     with pytest.raises(RuntimeError, match=r"Failed to load WhisperX model 'tiny': boom"):
         transcribe.load_whisper_model("tiny")
+
+
+def test_transcribe_file_leaves_no_temp_file_behind(tmp_path, fakes):
+    audio_path = _make_audio_file(tmp_path)
+
+    transcribe.transcribe_file(FakeModel(), str(audio_path), str(tmp_path), log_fn=lambda *a, **k: None)
+
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["audio.mp3", "audio.mp3.txt"]
+
+
+def test_transcribe_file_interrupted_mid_write_keeps_previous_transcript(tmp_path, fakes, monkeypatch):
+    audio_path = _make_audio_file(tmp_path)
+    output_path = tmp_path / "audio.mp3.txt"
+    output_path.write_text("existing transcript", encoding="utf-8")
+
+    def interrupted_replace(src, dst):
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(transcribe.os, "replace", interrupted_replace)
+
+    with pytest.raises(KeyboardInterrupt):
+        transcribe.transcribe_file(
+            FakeModel(), str(audio_path), str(tmp_path), log_fn=lambda *a, **k: None, skip_existing=False
+        )
+
+    assert output_path.read_text(encoding="utf-8") == "existing transcript"
