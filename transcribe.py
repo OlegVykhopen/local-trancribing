@@ -155,8 +155,12 @@ def transcribe_file(model, audio_path, output_dir, language=None, hf_token=None,
         text = seg["text"].strip()
         lines.append(f"[{start} - {end}] {speaker}: {text}")
 
-    with open(output_path, "w", encoding="utf-8") as f:
+    # Write-then-rename so a process killed mid-write (the web app cancels by
+    # killing) can never leave a truncated transcript at output_path.
+    tmp_path = output_path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
+    os.replace(tmp_path, output_path)
 
     log_fn(f"  Saved: {output_path}")
     return output_path

@@ -30,7 +30,8 @@ from app.schemas import (
 )
 from app.services import files as files_service
 from app.services.downloader import run_download
-from app.services.transcriber import ModelCache, run_transcribe
+from app.services.job_process import JobProcess
+from app.services.transcriber import make_transcribe_handler
 from app.worker import Worker
 from transcribe import SUPPORTED_EXTENSIONS
 
@@ -46,11 +47,10 @@ def create_app(
     bus = EventBus()
     worker = Worker(str(db_path), bus)
     worker.register("download", lambda job, ctx: run_download(job["params"], ctx, audio_root))
-    model_cache = ModelCache()
-    worker.register(
-        "transcribe",
-        lambda job, ctx: run_transcribe(job["params"], ctx, audio_root, transcripts_root, model_cache),
-    )
+    # Transcription runs in a child process so Cancel can kill it mid-stage;
+    # the child (and the models it keeps warm) is started on the first job.
+    transcribe_process = JobProcess(make_transcribe_handler, (audio_root, transcripts_root))
+    worker.register("transcribe", lambda job, ctx: transcribe_process.run(job["params"], ctx))
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):

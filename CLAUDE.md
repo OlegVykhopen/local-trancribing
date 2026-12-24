@@ -19,7 +19,7 @@ Output format: `[HH:MM:SS - HH:MM:SS] SPEAKER_XX: transcribed text`
 ## Project structure
 
 - `transcribe.py` — CLI tool; also imported by the web app for its model-loading/transcription functions
-- `app/` — FastAPI backend: `main.py` (routes, SSE, static mount), `worker.py` (single worker thread + job queue, cooperative cancellation), `db.py` (SQLite job store, WAL), `events.py` (thread-safe event bus → SSE), `schemas.py` (Pydantic models incl. `JobStatus`/`JobResponse`), `services/` (downloader, transcriber with warm model cache, file browser)
+- `app/` — FastAPI backend: `main.py` (routes, SSE, static mount), `worker.py` (single worker thread + job queue, cooperative cancellation), `db.py` (SQLite job store, WAL), `events.py` (thread-safe event bus → SSE), `schemas.py` (Pydantic models incl. `JobStatus`/`JobResponse`), `services/` (downloader, transcriber with warm model cache, `job_process.py` — killable child process that runs transcribe jobs, file browser)
 - `frontend/` — React + TypeScript + Vite + Tailwind + lucide-react icons; `npm run build` produces `frontend/dist`, which the backend serves. Views: `TranscribeView` (the Files tab, route `/files`), `TranscriptsView` (route `/transcripts`), `DownloadView`, `JobView`
 - `tests/` — backend pytest suite; frontend tests are vitest (`frontend/src/**/*.test.*`)
 - `run.sh` — launcher: sets `DYLD_LIBRARY_PATH`, starts uvicorn on port 8756, auto-opens the browser (`NO_BROWSER=1` to skip)
@@ -68,6 +68,8 @@ cd frontend && npx tsc -b              # typecheck
 - A failed transcribe job shows a Retry button in the job view; it reopens the transcribe form prefilled from the job's params (file, model, language, diarization, speaker count); values no longer valid are dropped with a visible notice
 - Speaker diarization is optional — works without `HF_TOKEN` but won't separate speakers; when requested but unavailable, the job result carries `diarized: false`
 - Job statuses: `queued → running → done | error`, plus `cancelling → cancelled` (see `JobStatus` in `app/schemas.py`, mirrored in `frontend/src/lib/types.ts`)
+- Cancelling a running transcribe job kills the child process it runs in (`app/services/job_process.py`), so it lands within about a second in any stage, including inside a single Whisper batch, alignment or diarization. The models live in that child: the first job after a cancel reloads them. Downloads still cancel cooperatively. Don't move transcription back into the server process — a thread stuck in native code can't be interrupted
+- The web app transcribes with `batch_size=4` (`DEFAULT_BATCH_SIZE` in `app/services/transcriber.py`), below the CLI's 16, to keep memory in check with the large models
 - Jobs orphaned by a server restart are marked `error: "interrupted by restart"` on next startup
 - File management endpoints (all path-checked against their root): `POST /api/files/upload` (multipart `file` + `category`; 409 on a same-name file, never overwrites), `DELETE /api/files?path=`, `GET /api/transcripts` (tree of `transcripts/`, `.txt` only), `DELETE /api/transcripts?path=`
 - Delete guards: a source file can't be deleted while a transcribe job for it is queued/running/cancelling (409); a transcript can't be deleted while its job is running/cancelling (the worker rewrites it at the end), but a merely queued job doesn't block — deleting the transcript first is how you force a re-transcribe
